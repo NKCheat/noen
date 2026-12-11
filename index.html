@@ -1,0 +1,1311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D ASCII & Neon Particle Christmas</title>
+  <style>
+    /* Full-screen dark midnight-space canvas with zero UI clutter */
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background-color: #02030b;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 1. CANVAS & HIGH-DPI SETUP
+      // =========================================================================
+      const canvas = document.getElementById('scene');
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      let width = window.innerWidth;
+      let height = window.innerHeight;
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let cx = width * 0.5;
+      let cy = height * 0.56;
+      let treeScale = Math.min(width, height) * 0.0021;
+
+      function resize() {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        canvas.style.width = width + 'px';
+        canvas.style.height = height + 'px';
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        cx = width * 0.5;
+        cy = height * 0.57;
+        treeScale = Math.min(width, height) * 0.00215;
+        initStars();
+        initMoon();
+      }
+
+      // =========================================================================
+      // 2. PRE-RENDERED GLOW SPRITES (ULTRA-FAST 60 FPS BLOOM WITHOUT shadowBlur)
+      // =========================================================================
+      const glowSprites = {};
+      function createGlowSprite(name, r, g, b, size = 64) {
+        const off = document.createElement('canvas');
+        off.width = size;
+        off.height = size;
+        const octx = off.getContext('2d');
+        const half = size * 0.5;
+        const grad = octx.createRadialGradient(half, half, 0, half, half, half);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+        grad.addColorStop(0.22, `rgba(${r}, ${g}, ${b}, 0.65)`);
+        grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.18)`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+        octx.fillStyle = grad;
+        octx.fillRect(0, 0, size, size);
+        glowSprites[name] = off;
+      }
+
+      createGlowSprite('gold', 255, 220, 110);
+      createGlowSprite('emerald', 40, 240, 130);
+      createGlowSprite('mint', 120, 255, 195);
+      createGlowSprite('red', 255, 55, 95);
+      createGlowSprite('cyan', 60, 235, 255);
+      createGlowSprite('magenta', 255, 70, 220);
+      createGlowSprite('white', 235, 248, 255);
+      createGlowSprite('brown', 195, 125, 70);
+      createGlowSprite('violet', 165, 90, 255);
+
+      function drawGlow(spriteName, x, y, radius, alpha = 1) {
+        if (alpha <= 0.01 || radius <= 0.5) return;
+        const sprite = glowSprites[spriteName] || glowSprites.white;
+        ctx.globalAlpha = Math.min(1, alpha);
+        ctx.drawImage(sprite, x - radius, y - radius, radius * 2, radius * 2);
+      }
+
+      // =========================================================================
+      // 3. INTERACTIVE CAMERA & UTILITIES
+      // =========================================================================
+      let targetYaw = 0;
+      let targetPitch = 0.14;
+      let camYaw = 0;
+      let camPitch = 0.14;
+      let isDragging = false;
+      let lastPointerX = 0;
+      let lastPointerY = 0;
+      let dragMoved = false;
+
+      const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const smoothstep = (e0, e1, x) => {
+        const t = clamp((x - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const easeOutBack = (t) => {
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+      };
+
+      // 3D perspective projection (Y up is negative in screen space, handled here)
+      function project3D(x, y, z, angleY) {
+        const totalYaw = angleY + camYaw;
+        const cosY = Math.cos(totalYaw);
+        const sinY = Math.sin(totalYaw);
+        const x1 = x * cosY - z * sinY;
+        const z1 = x * sinY + z * cosY;
+
+        const cosP = Math.cos(camPitch);
+        const sinP = Math.sin(camPitch);
+        const y2 = y * cosP - z1 * sinP;
+        const z2 = y * sinP + z1 * cosP;
+
+        const fov = 540;
+        const camDist = 470;
+        const depth = camDist + z2;
+        if (depth < 20) return null;
+
+        const scale = (fov / depth) * treeScale;
+        return {
+          x: cx + x1 * scale,
+          y: cy - y2 * scale,
+          scale: scale,
+          depth: depth,
+          z: z2
+        };
+      }
+
+      // =========================================================================
+      // 4. BACKGROUND: STARS, AURORA, CRESCENT MOON, 3D SNOWFALL
+      // =========================================================================
+      let stars = [];
+      function initStars() {
+        stars = [];
+        const count = Math.min(260, Math.floor((width * height) / 4800));
+        const palette = ['#ffffff', '#cfe8ff', '#ffeec2', '#b8f5ff', '#e4d4ff'];
+        for (let i = 0; i < count; i++) {
+          stars.push({
+            x: Math.random() * width,
+            y: Math.random() * height * 0.85,
+            r: Math.random() * 1.45 + 0.35,
+            phase: Math.random() * Math.PI * 2,
+            speed: Math.random() * 2.2 + 0.8,
+            color: palette[Math.floor(Math.random() * palette.length)],
+            isCross: Math.random() < 0.08
+          });
+        }
+      }
+
+      let moonParticles = [];
+      function initMoon() {
+        moonParticles = [];
+        const mx = width * 0.84;
+        const my = height * 0.16;
+        const R = Math.min(width, height) * 0.055;
+        const chars = ['*', '·', '✦', '+', '•'];
+        for (let i = 0; i < 120; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const rad = Math.sqrt(Math.random()) * R;
+          const px = Math.cos(angle) * rad;
+          const py = Math.sin(angle) * rad;
+          // Carve crescent shadow circle offset to upper-left
+          const dx = px + R * 0.42;
+          const dy = py + R * 0.18;
+          if (dx * dx + dy * dy > R * R * 0.78) {
+            moonParticles.push({
+              x: mx + px,
+              y: my + py,
+              char: chars[Math.floor(Math.random() * chars.length)],
+              phase: Math.random() * Math.PI * 2,
+              size: 8 + Math.random() * 5
+            });
+          }
+        }
+      }
+
+      function drawAurora(time) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const bands = [
+          { yBase: height * 0.14, amp: 28, freq: 0.0024, speed: 0.35, color: [35, 235, 165], h: height * 0.24, alpha: 0.11 },
+          { yBase: height * 0.19, amp: 34, freq: 0.0019, speed: -0.28, color: [55, 195, 255], h: height * 0.22, alpha: 0.09 },
+          { yBase: height * 0.11, amp: 22, freq: 0.0031, speed: 0.22, color: [155, 85, 255], h: height * 0.19, alpha: 0.075 }
+        ];
+
+        const step = Math.max(20, Math.floor(width / 48));
+        for (let b = 0; b < bands.length; b++) {
+          const band = bands[b];
+          const [r, g, bl] = band.color;
+          for (let x = -step; x <= width + step; x += step) {
+            const wave =
+              Math.sin(x * band.freq + time * band.speed) * band.amp +
+              Math.cos(x * band.freq * 1.7 - time * band.speed * 0.7) * (band.amp * 0.45);
+            const topY = band.yBase + wave;
+            const curtainH = band.h * (0.75 + 0.25 * Math.sin(x * 0.004 + time * 0.5 + b));
+            const grad = ctx.createLinearGradient(x, topY - curtainH * 0.3, x, topY + curtainH);
+            grad.addColorStop(0, `rgba(${r}, ${g}, ${bl}, 0)`);
+            grad.addColorStop(0.35, `rgba(${r}, ${g}, ${bl}, ${band.alpha})`);
+            grad.addColorStop(0.7, `rgba(${r}, ${g}, ${bl}, ${band.alpha * 0.35})`);
+            grad.addColorStop(1, `rgba(${r}, ${g}, ${bl}, 0)`);
+
+            ctx.fillStyle = grad;
+            ctx.fillRect(x, topY - curtainH * 0.3, step + 2, curtainH * 1.3);
+          }
+        }
+        ctx.restore();
+      }
+
+      function drawStarsAndMoon(time) {
+        // Twinkling stars
+        for (let i = 0; i < stars.length; i++) {
+          const s = stars[i];
+          const twinkle = 0.38 + 0.62 * (0.5 + 0.5 * Math.sin(time * s.speed + s.phase));
+          ctx.globalAlpha = twinkle;
+          ctx.fillStyle = s.color;
+          if (s.isCross) {
+            ctx.font = `${Math.round(s.r * 7)}px monospace`;
+            ctx.fillText('✦', s.x, s.y);
+          } else {
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Crescent Moon
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const mx = width * 0.84;
+        const my = height * 0.16;
+        drawGlow('gold', mx + 6, my, Math.min(width, height) * 0.095, 0.22);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < moonParticles.length; i++) {
+          const mp = moonParticles[i];
+          const tw = 0.55 + 0.45 * Math.sin(time * 2.1 + mp.phase);
+          ctx.globalAlpha = tw * 0.88;
+          ctx.fillStyle = '#fff3c4';
+          ctx.font = `${mp.size}px monospace`;
+          ctx.fillText(mp.char, mp.x, mp.y);
+        }
+        ctx.restore();
+        ctx.globalAlpha = 1;
+      }
+
+      // 3D Parallax Snowfall
+      const snowflakes = [];
+      const SNOW_COUNT = 135;
+      const snowChars = ['*', '❄', '·', '•', '*'];
+      for (let i = 0; i < SNOW_COUNT; i++) {
+        snowflakes.push({
+          x: Math.random() * 1.2 - 0.1,
+          y: Math.random(),
+          z: Math.random(), // 0 = far, 1 = near
+          speed: 0.025 + Math.random() * 0.055,
+          swayAmp: 0.008 + Math.random() * 0.015,
+          swayFreq: 0.8 + Math.random() * 1.5,
+          phase: Math.random() * Math.PI * 2,
+          char: snowChars[Math.floor(Math.random() * snowChars.length)],
+          isDot: Math.random() < 0.55
+        });
+      }
+
+      function updateAndDrawSnow(dt, time) {
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < snowflakes.length; i++) {
+          const sf = snowflakes[i];
+          sf.y += sf.speed * (0.45 + sf.z * 0.9) * dt;
+          if (sf.y > 1.05) {
+            sf.y = -0.05;
+            sf.x = Math.random() * 1.2 - 0.1;
+          }
+          const sway = Math.sin(time * sf.swayFreq + sf.phase) * sf.swayAmp;
+          const sx = (sf.x + sway + camYaw * 0.08 * sf.z) * width;
+          const sy = sf.y * height;
+          const alpha = 0.25 + sf.z * 0.65;
+
+          ctx.globalAlpha = alpha;
+          if (sf.isDot) {
+            ctx.fillStyle = '#dff6ff';
+            ctx.beginPath();
+            ctx.arc(sx, sy, 0.8 + sf.z * 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            const fSize = Math.round(8 + sf.z * 9);
+            ctx.font = `${fSize}px monospace`;
+            ctx.fillStyle = sf.z > 0.7 ? '#ffffff' : '#b8e8ff';
+            ctx.fillText(sf.char, sx, sy);
+          }
+        }
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 5. 3D ASCII CHRISTMAS TREE DATA GENERATION
+      // =========================================================================
+      const TREE_HEIGHT = 275;
+      const TREE_BASE_Y = -125;
+      const TREE_TOP_Y = TREE_BASE_Y + TREE_HEIGHT; // +150
+      const BASE_RADIUS = 135;
+
+      const treePoints = [];
+
+      function buildTreeGeometry() {
+        treePoints.length = 0;
+
+        // A. Snowy Base Ring (concentric disc)
+        const baseChars = ['·', '•', '*', '✦', '+'];
+        for (let i = 0; i < 240; i++) {
+          const rNorm = Math.sqrt(Math.random());
+          const r = 18 + rNorm * (BASE_RADIUS - 12);
+          const theta = Math.random() * Math.PI * 2;
+          treePoints.push({
+            type: 'base',
+            x: Math.cos(theta) * r,
+            y: TREE_BASE_Y - 12 + (Math.random() - 0.5) * 4,
+            z: Math.sin(theta) * r,
+            rNorm: rNorm,
+            theta: theta,
+            char: baseChars[Math.floor(Math.random() * baseChars.length)],
+            color: rNorm > 0.7 ? '#b5f3ff' : '#eefaff',
+            glow: 'cyan',
+            size: 9 + Math.random() * 4,
+            phase: Math.random() * Math.PI * 2,
+            dissolveDir: {
+              x: Math.cos(theta) * (80 + Math.random() * 140),
+              y: 30 + Math.random() * 120,
+              z: Math.sin(theta) * (80 + Math.random() * 140)
+            }
+          });
+        }
+
+        // B. 3D Cylindrical Trunk
+        const trunkChars = ['#', '@', '0', '1', '|'];
+        for (let i = 0; i < 85; i++) {
+          const hNorm = Math.random();
+          const y = TREE_BASE_Y - 12 + hNorm * 42;
+          const theta = Math.random() * Math.PI * 2;
+          const r = 13 + (1 - hNorm) * 4 + (Math.random() - 0.5) * 2;
+          treePoints.push({
+            type: 'trunk',
+            x: Math.cos(theta) * r,
+            y: y,
+            z: Math.sin(theta) * r,
+            hNorm: hNorm,
+            theta: theta,
+            char: trunkChars[Math.floor(Math.random() * trunkChars.length)],
+            color: hNorm > 0.5 ? '#c77d44' : '#945428',
+            glow: 'brown',
+            size: 11,
+            phase: Math.random() * Math.PI * 2,
+            dissolveDir: {
+              x: Math.cos(theta) * (90 + Math.random() * 100),
+              y: 50 + Math.random() * 140,
+              z: Math.sin(theta) * (90 + Math.random() * 100)
+            }
+          });
+        }
+
+        // C. Lush Multi-Tiered Evergreen Branches
+        const leafChars = ['*', '+', '^', '0', '1', '#', '@', '•', '✦'];
+        const LEAF_COUNT = 860;
+        const tiers = 7;
+        for (let i = 0; i < LEAF_COUNT; i++) {
+          // Bias slightly more points toward wider lower tiers for even visual density
+          const u = Math.pow(Math.random(), 0.78); // 0 = bottom, 1 = top
+          const y = TREE_BASE_Y + 18 + u * (TREE_HEIGHT - 20);
+
+          // Multi-tiered pine-bough wave indentation
+          const tierPhase = (u * tiers) % 1;
+          const boughWave = 0.76 + 0.28 * Math.pow(1 - tierPhase, 0.75);
+          const coneRadius = (1 - u * 0.96) * 104 * boughWave;
+
+          // Place most particles near outer surface, some inside for 3D volume
+          const shell = 0.62 + 0.38 * Math.pow(Math.random(), 0.45);
+          const r = coneRadius * shell;
+          const theta = Math.random() * Math.PI * 2;
+
+          // Rich depth-based emerald, neon mint, and deep forest greens
+          let color, glow;
+          if (shell > 0.92 && Math.random() < 0.35) {
+            color = '#8cffd4'; // neon mint tips
+            glow = 'mint';
+          } else if (shell > 0.78) {
+            color = '#2df589'; // bright emerald
+            glow = 'emerald';
+          } else {
+            color = '#129c52'; // deep forest green
+            glow = 'emerald';
+          }
+
+          treePoints.push({
+            type: 'leaf',
+            x: Math.cos(theta) * r,
+            y: y,
+            z: Math.sin(theta) * r,
+            hNorm: u,
+            theta: theta,
+            radius: r,
+            char: leafChars[Math.floor(Math.random() * leafChars.length)],
+            color: color,
+            glow: glow,
+            size: 10 + (1 - u) * 3.5,
+            phase: Math.random() * Math.PI * 2,
+            dissolveDir: {
+              x: Math.cos(theta) * (120 + Math.random() * 190),
+              y: 40 + Math.random() * 180,
+              z: Math.sin(theta) * (120 + Math.random() * 190)
+            }
+          });
+        }
+
+        // D. Glowing 3D Ornaments
+        const ornPalette = [
+          { color: '#ff3b6b', glow: 'red', char: '@' },
+          { color: '#3cf0ff', glow: 'cyan', char: '✦' },
+          { color: '#ffd95e', glow: 'gold', char: '*' },
+          { color: '#ff5ce1', glow: 'magenta', char: '•' }
+        ];
+        const ORN_COUNT = 68;
+        for (let i = 0; i < ORN_COUNT; i++) {
+          const u = 0.05 + (i / ORN_COUNT) * 0.88;
+          const y = TREE_BASE_Y + 22 + u * (TREE_HEIGHT - 28);
+          const tierPhase = (u * tiers) % 1;
+          const boughWave = 0.78 + 0.28 * Math.pow(1 - tierPhase, 0.75);
+          const r = (1 - u * 0.95) * 105 * boughWave + 3;
+          const theta = i * 2.399963 + Math.random() * 0.3; // Golden angle distribution
+          const pal = ornPalette[i % ornPalette.length];
+
+          treePoints.push({
+            type: 'ornament',
+            x: Math.cos(theta) * r,
+            y: y,
+            z: Math.sin(theta) * r,
+            hNorm: u,
+            theta: theta,
+            char: pal.char,
+            color: pal.color,
+            glow: pal.glow,
+            size: 15,
+            phase: Math.random() * Math.PI * 2,
+            popDelay: Math.random() * 1.4,
+            dissolveDir: {
+              x: Math.cos(theta) * (150 + Math.random() * 200),
+              y: 60 + Math.random() * 200,
+              z: Math.sin(theta) * (150 + Math.random() * 200)
+            }
+          });
+        }
+
+        // E. Luminous Golden-White Spiral Tinsel Ribbon
+        const TINSEL_COUNT = 150;
+        const spiralTurns = 5.5;
+        for (let i = 0; i < TINSEL_COUNT; i++) {
+          const u = i / (TINSEL_COUNT - 1);
+          const y = TREE_BASE_Y + 20 + u * (TREE_HEIGHT - 24);
+          const tierPhase = (u * tiers) % 1;
+          const boughWave = 0.8 + 0.24 * Math.pow(1 - tierPhase, 0.75);
+          const r = (1 - u * 0.96) * 106 * boughWave + 5;
+          const theta = u * Math.PI * 2 * spiralTurns;
+
+          treePoints.push({
+            type: 'tinsel',
+            x: Math.cos(theta) * r,
+            y: y,
+            z: Math.sin(theta) * r,
+            hNorm: u,
+            theta: theta,
+            char: i % 3 === 0 ? '✦' : '·',
+            color: i % 2 === 0 ? '#fff5cc' : '#ffd25a',
+            glow: 'gold',
+            size: i % 3 === 0 ? 12 : 10,
+            phase: i * 0.2,
+            dissolveDir: {
+              x: Math.cos(theta) * (140 + Math.random() * 160),
+              y: 80 + Math.random() * 180,
+              z: Math.sin(theta) * (140 + Math.random() * 160)
+            }
+          });
+        }
+
+        // F. 3D Golden ASCII Star (Apex)
+        const starPoints = [];
+        const spikes = 5;
+        const outerR = 24;
+        const innerR = 10;
+        for (let s = 0; s < spikes * 2; s++) {
+          const a = (s * Math.PI) / spikes - Math.PI / 2;
+          const r = s % 2 === 0 ? outerR : innerR;
+          starPoints.push({ x: Math.cos(a) * r, y: -Math.sin(a) * r });
+        }
+        // Sample along star edges + center
+        for (let s = 0; s < starPoints.length; s++) {
+          const p1 = starPoints[s];
+          const p2 = starPoints[(s + 1) % starPoints.length];
+          for (let k = 0; k < 4; k++) {
+            const f = k / 4;
+            const sx = lerp(p1.x, p2.x, f);
+            const sy = lerp(p1.y, p2.y, f);
+            treePoints.push({
+              type: 'star',
+              x: sx,
+              y: TREE_TOP_Y + 18 + sy,
+              z: (Math.random() - 0.5) * 8,
+              hNorm: 1,
+              theta: Math.atan2(sy, sx),
+              char: k === 0 ? '✦' : '*',
+              color: '#ffe680',
+              glow: 'gold',
+              size: k === 0 ? 15 : 11,
+              phase: Math.random() * Math.PI * 2,
+              dissolveDir: {
+                x: sx * 7 + (Math.random() - 0.5) * 90,
+                y: 120 + Math.random() * 150,
+                z: (Math.random() - 0.5) * 160
+              }
+            });
+          }
+        }
+        // Star core
+        treePoints.push({
+          type: 'star',
+          x: 0,
+          y: TREE_TOP_Y + 18,
+          z: 0,
+          hNorm: 1,
+          theta: 0,
+          char: '★',
+          color: '#ffffff',
+          glow: 'gold',
+          size: 20,
+          phase: 0,
+          dissolveDir: { x: 0, y: 180, z: 0 }
+        });
+      }
+
+      buildTreeGeometry();
+
+      // =========================================================================
+      // 6. PARACHUTE GIFTS & LANDED 3D GIFTS
+      // =========================================================================
+      const fallingGifts = [];
+      const landedGifts = [];
+      const giftColors = [
+        { box: '#ff3b6b', ribbon: '#ffe680', glow: 'red' },
+        { box: '#3cf0ff', ribbon: '#ffffff', glow: 'cyan' },
+        { box: '#ff5ce1', ribbon: '#ffe680', glow: 'magenta' },
+        { box: '#ffd24c', ribbon: '#ff3b6b', glow: 'gold' },
+        { box: '#38f596', ribbon: '#ffffff', glow: 'emerald' }
+      ];
+
+      function spawnParachuteGift(startX, startY) {
+        const pal = giftColors[Math.floor(Math.random() * giftColors.length)];
+        // Target a spot on the snowy base ring around the tree
+        const targetTheta = Math.random() * Math.PI * 2;
+        const targetRadius = 38 + Math.random() * (BASE_RADIUS - 55);
+        fallingGifts.push({
+          x: startX,
+          y: startY,
+          vx: (cx - startX) * 0.12 + (Math.random() - 0.5) * 35,
+          vy: 38 + Math.random() * 18,
+          swayPhase: Math.random() * Math.PI * 2,
+          swayFreq: 2.3 + Math.random() * 0.9,
+          targetTheta: targetTheta,
+          targetRadius: targetRadius,
+          pal: pal,
+          age: 0
+        });
+      }
+
+      function updateAndDrawFallingGifts(dt, time, treeAngle, cycleTime) {
+        for (let i = fallingGifts.length - 1; i >= 0; i--) {
+          const g = fallingGifts[i];
+          g.age += dt;
+
+          // Compute live 3D landing target on the rotating base ring
+          const landX3D = Math.cos(g.targetTheta) * g.targetRadius;
+          const landZ3D = Math.sin(g.targetTheta) * g.targetRadius;
+          const landProj = project3D(landX3D, TREE_BASE_Y - 10, landZ3D, treeAngle);
+          const targetScreenX = landProj ? landProj.x : cx;
+          const targetScreenY = landProj ? landProj.y : cy + 120;
+
+          // Gently steer horizontally toward landing ring while swaying
+          const dx = targetScreenX - g.x;
+          g.x += dx * Math.min(1, dt * 0.95);
+          g.y += g.vy * dt;
+
+          const swayAngle = Math.sin(time * g.swayFreq + g.swayPhase) * 0.28;
+          const swayOffset = Math.sin(time * g.swayFreq + g.swayPhase) * 10;
+
+          // Check touchdown
+          if (g.y >= targetScreenY - 6 || cycleTime > 21.5) {
+            if (cycleTime < 21.0) {
+              landedGifts.push({
+                x: landX3D,
+                y: TREE_BASE_Y - 8,
+                z: landZ3D,
+                pal: g.pal,
+                scale: 1,
+                dissolveDir: {
+                  x: Math.cos(g.targetTheta) * (110 + Math.random() * 120),
+                  y: 60 + Math.random() * 120,
+                  z: Math.sin(g.targetTheta) * (110 + Math.random() * 120)
+                }
+              });
+              // Sparkle burst on touchdown
+              spawnMiniSparkles(targetScreenX, targetScreenY, g.pal.box, 14);
+            }
+            fallingGifts.splice(i, 1);
+            continue;
+          }
+
+          // Draw ASCII Parachute + Glowing Gift Box
+          ctx.save();
+          ctx.translate(g.x + swayOffset, g.y);
+          ctx.rotate(swayAngle);
+
+          ctx.globalCompositeOperation = 'lighter';
+          drawGlow(g.pal.glow, 0, 14, 18, 0.55);
+
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = 'bold 11px monospace';
+          ctx.fillStyle = '#e8faff';
+          ctx.fillText('/¯¯¯\\', 0, -14);
+          ctx.font = '10px monospace';
+          ctx.fillStyle = 'rgba(200, 235, 255, 0.75)';
+          ctx.fillText('\\ | /', 0, -3);
+
+          // Gift box
+          ctx.fillStyle = g.pal.box;
+          ctx.fillRect(-7, 5, 14, 12);
+          ctx.fillStyle = g.pal.ribbon;
+          ctx.fillRect(-1.5, 5, 3, 12);
+          ctx.fillRect(-7, 9.5, 14, 3);
+          // Bow
+          ctx.font = 'bold 9px monospace';
+          ctx.fillText('∞', 0, 4);
+
+          ctx.restore();
+        }
+      }
+
+      // =========================================================================
+      // 7. CHRISTMAS AIRPLANE (DROPPING PARACHUTE GIFTS)
+      // =========================================================================
+      const planeContrail = [];
+      let planeGiftsDropped = 0;
+
+      function updateAndDrawAirplane(dt, time, cycleTime) {
+        // Plane flies across from 7.2s to 15.8s
+        const startT = 7.2;
+        const endT = 15.8;
+
+        // Update contrail particles
+        for (let i = planeContrail.length - 1; i >= 0; i--) {
+          const p = planeContrail[i];
+          p.life -= dt;
+          if (p.life <= 0) {
+            planeContrail.splice(i, 1);
+          }
+        }
+
+        // Draw contrail
+        if (planeContrail.length > 0) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '10px monospace';
+          for (let i = 0; i < planeContrail.length; i++) {
+            const p = planeContrail[i];
+            const a = clamp(p.life / p.maxLife, 0, 1);
+            ctx.globalAlpha = a * 0.65;
+            ctx.fillStyle = '#bfefff';
+            ctx.fillText(p.char, p.x, p.y);
+          }
+          ctx.restore();
+        }
+
+        if (cycleTime < startT || cycleTime > endT) {
+          if (cycleTime < startT) planeGiftsDropped = 0;
+          return;
+        }
+
+        const progress = (cycleTime - startT) / (endT - startT);
+        const px = lerp(-120, width + 120, progress);
+        const py = height * 0.17 + Math.sin(progress * Math.PI * 2.2) * 18;
+
+        // Emit soft dashed contrail
+        if (Math.random() < 0.6) {
+          planeContrail.push({
+            x: px - 38,
+            y: py + (Math.random() - 0.5) * 4,
+            char: Math.random() < 0.5 ? '-' : '·',
+            life: 1.4,
+            maxLife: 1.4
+          });
+        }
+
+        // Drop 5 gifts evenly while passing over the middle sky
+        const dropThresholds = [0.28, 0.39, 0.5, 0.61, 0.72];
+        if (planeGiftsDropped < dropThresholds.length && progress >= dropThresholds[planeGiftsDropped]) {
+          spawnParachuteGift(px, py + 12);
+          planeGiftsDropped++;
+        }
+
+        // Draw Stylized Glowing ASCII/Neon Airplane
+        ctx.save();
+        ctx.translate(px, py);
+        const pitchTilt = Math.cos(progress * Math.PI * 2.2) * 0.05;
+        ctx.rotate(pitchTilt);
+        ctx.globalCompositeOperation = 'lighter';
+
+        // Ambient fuselage glow
+        drawGlow('cyan', 0, 0, 38, 0.28);
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 12px monospace';
+        ctx.fillStyle = '#e6f9ff';
+        ctx.fillText('__|__', 4, -8);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('===[===>', 0, 0);
+        ctx.fillStyle = '#9be8ff';
+        ctx.fillText('  / \\  ', -2, 8);
+
+        // Spinning propeller shimmer at nose
+        const propChar = Math.floor(time * 24) % 2 === 0 ? '|' : '/';
+        ctx.fillStyle = '#ffe899';
+        ctx.fillText(propChar, 34, 0);
+        drawGlow('gold', 34, 0, 10, 0.5);
+
+        // Blinking red & green wingtip navigation lights
+        const blink = Math.sin(time * 10) > 0;
+        if (blink) {
+          drawGlow('red', 4, -10, 10, 0.85);
+          drawGlow('emerald', -2, 10, 10, 0.85);
+        }
+
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 8. SANTA CLAUS & REINDEER SLEIGH
+      // =========================================================================
+      const santaTrail = [];
+
+      function updateAndDrawSanta(dt, time, cycleTime) {
+        // Santa flies from right to left in a graceful curved arc (10.8s to 18.8s)
+        const startT = 10.8;
+        const endT = 18.8;
+
+        for (let i = santaTrail.length - 1; i >= 0; i--) {
+          const p = santaTrail[i];
+          p.life -= dt;
+          p.y += p.vy * dt;
+          p.x += p.vx * dt;
+          if (p.life <= 0) santaTrail.splice(i, 1);
+        }
+
+        // Draw golden stardust ribbon
+        if (santaTrail.length > 0) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          for (let i = 0; i < santaTrail.length; i++) {
+            const p = santaTrail[i];
+            const a = clamp(p.life / p.maxLife, 0, 1);
+            ctx.globalAlpha = a * 0.85;
+            ctx.fillStyle = p.color;
+            ctx.font = `${p.size}px monospace`;
+            ctx.fillText(p.char, p.x, p.y);
+          }
+          ctx.restore();
+        }
+
+        if (cycleTime < startT || cycleTime > endT) return;
+
+        const progress = (cycleTime - startT) / (endT - startT);
+        const sx = lerp(width + 160, -180, progress);
+        // Graceful curved arc across upper sky
+        const arc = Math.sin(progress * Math.PI);
+        const sy = height * 0.30 - arc * (height * 0.14) + Math.sin(time * 3.5) * 5;
+
+        // Emit golden magic stardust
+        for (let k = 0; k < 2; k++) {
+          santaTrail.push({
+            x: sx + 48 + (Math.random() - 0.5) * 14,
+            y: sy + 6 + (Math.random() - 0.5) * 10,
+            vx: 15 + Math.random() * 20,
+            vy: 6 + Math.random() * 14,
+            char: Math.random() < 0.4 ? '✦' : Math.random() < 0.7 ? '*' : '·',
+            color: Math.random() < 0.6 ? '#ffe27a' : '#fff8dc',
+            size: 8 + Math.random() * 6,
+            life: 1.2 + Math.random() * 0.8,
+            maxLife: 2.0
+          });
+        }
+
+        ctx.save();
+        ctx.translate(sx, sy);
+        const slopeAngle = Math.cos(progress * Math.PI) * 0.14;
+        ctx.rotate(slopeAngle);
+        ctx.globalCompositeOperation = 'lighter';
+
+        // Reins connecting sleigh to 3 reindeer
+        ctx.strokeStyle = 'rgba(255, 224, 128, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(22, 2);
+        ctx.lineTo(-78, -2);
+        ctx.stroke();
+
+        // Draw 3 galloping reindeer (leftmost is Rudolph!)
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let r = 0; r < 3; r++) {
+          const rx = -24 - r * 30;
+          const gallop = Math.sin(time * 12 + r * 1.3);
+          const ry = gallop * 3.5;
+
+          ctx.fillStyle = '#ffe8b8';
+          ctx.font = 'bold 10px monospace';
+          // Antlers & head
+          ctx.fillText('Y', rx - 7, ry - 9);
+          // Body
+          ctx.fillText('<==~', rx, ry);
+          // Animated galloping legs
+          ctx.fillText(gallop > 0 ? '/  \\' : '\\  /', rx, ry + 7);
+
+          // Rudolph's bright glowing red nose on the front reindeer!
+          if (r === 2) {
+            drawGlow('red', rx - 13, ry - 2, 12, 0.95);
+            ctx.fillStyle = '#ff2a55';
+            ctx.fillText('•', rx - 13, ry - 2);
+          }
+        }
+
+        // Draw Santa & Sleigh (at right side of formation)
+        drawGlow('gold', 38, 2, 32, 0.35);
+        drawGlow('red', 36, -6, 18, 0.45);
+        ctx.font = 'bold 11px monospace';
+        // Santa hat & silhouette
+        ctx.fillStyle = '#ff3b5c';
+        ctx.fillText('▲', 36, -13);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('o', 36, -7);
+        // Sleigh body
+        ctx.fillStyle = '#ff4466';
+        ctx.fillText('\\___/', 38, 1);
+        // Golden sleigh runners
+        ctx.fillStyle = '#ffd966';
+        ctx.fillText('~===~', 38, 8);
+
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 9. NEON PARTICLE FIREWORKS & MINI SPARKLES
+      // =========================================================================
+      const fireworks = [];
+
+      function spawnFirework(x, y, paletteType = 'random') {
+        const palettes = [
+          ['#ffd966', '#3cf0ff', '#ffffff'],
+          ['#ff4d88', '#ffd966', '#ff85e1'],
+          ['#38f596', '#3cf0ff', '#b5fff0'],
+          ['#b366ff', '#3cf0ff', '#ffe680']
+        ];
+        const pal =
+          paletteType === 'goldCyan'
+            ? palettes[0]
+            : palettes[Math.floor(Math.random() * palettes.length)];
+        const count = 42;
+        const chars = ['*', '✦', '·', '+'];
+        for (let i = 0; i < count; i++) {
+          const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.2;
+          const speed = 45 + Math.random() * 115;
+          fireworks.push({
+            x: x,
+            y: y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            color: pal[i % pal.length],
+            char: chars[i % chars.length],
+            life: 1.1 + Math.random() * 0.8,
+            maxLife: 1.9,
+            size: 9 + Math.random() * 5
+          });
+        }
+      }
+
+      function spawnMiniSparkles(x, y, color, count = 12) {
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = 25 + Math.random() * 65;
+          fireworks.push({
+            x: x,
+            y: y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - 20,
+            color: color,
+            char: i % 2 === 0 ? '✦' : '·',
+            life: 0.6 + Math.random() * 0.4,
+            maxLife: 1.0,
+            size: 9
+          });
+        }
+      }
+
+      function updateAndDrawFireworks(dt) {
+        if (fireworks.length === 0) return;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (let i = fireworks.length - 1; i >= 0; i--) {
+          const p = fireworks[i];
+          p.life -= dt;
+          if (p.life <= 0) {
+            fireworks.splice(i, 1);
+            continue;
+          }
+          p.vx *= 0.97;
+          p.vy = p.vy * 0.97 + 36 * dt; // subtle gravity
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+
+          const a = clamp(p.life / p.maxLife, 0, 1);
+          ctx.globalAlpha = a;
+          ctx.fillStyle = p.color;
+          ctx.font = `${p.size}px monospace`;
+          ctx.fillText(p.char, p.x, p.y);
+        }
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 10. RENDER 3D TREE, STAR COMET, PULSE & STARDUST DISSOLVE
+      // =========================================================================
+      const renderList = [];
+
+      function drawTreeScene(time, cycleTime, treeAngle) {
+        // Choreography Phases (26s cycle):
+        // Phase 1 (0.0 - 2.0s): Base illuminates with ripple, trunk rises
+        // Phase 2 (2.0 - 6.5s): Green ASCII particles spiral up bottom->top
+        // Phase 3 (6.5 - 9.0s): Ornaments pop in, golden tinsel traces up
+        // Phase 4 (9.0 - 11.5s): Golden Star descends with comet tail, locks, cascades light pulse
+        // Phase 5 (11.5 - 21.0s): Full radiant showcase + fireworks
+        // Phase 6 (21.0 - 26.0s): Dramatic 3D stardust vortex dissolve
+
+        const baseProg = smoothstep(0.0, 1.8, cycleTime);
+        const trunkProg = smoothstep(0.4, 2.1, cycleTime);
+        const leafProg = smoothstep(2.0, 6.5, cycleTime);
+        const ornProg = smoothstep(6.5, 8.8, cycleTime);
+        const tinselProg = smoothstep(6.8, 9.2, cycleTime);
+        const starDescend = smoothstep(9.0, 10.6, cycleTime);
+        const pulseProg = cycleTime >= 10.6 && cycleTime <= 12.6 ? (cycleTime - 10.6) / 2.0 : -1;
+        const dissolveProg = smoothstep(21.0, 25.6, cycleTime);
+
+        // Soft concentric glow ripple on snowy base during Phase 1 & showcase
+        const baseCenter = project3D(0, TREE_BASE_Y - 12, 0, treeAngle);
+        if (baseCenter && baseProg > 0.01 && dissolveProg < 0.8) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const baseAlpha = baseProg * (1 - dissolveProg);
+          drawGlow('cyan', baseCenter.x, baseCenter.y, 130 * baseCenter.scale, 0.18 * baseAlpha);
+          drawGlow('emerald', baseCenter.x, baseCenter.y - 40 * baseCenter.scale, 110 * baseCenter.scale, 0.12 * leafProg * (1 - dissolveProg));
+          ctx.restore();
+        }
+
+        renderList.length = 0;
+
+        // Collect Tree Points
+        for (let i = 0; i < treePoints.length; i++) {
+          const pt = treePoints[i];
+          let x = pt.x;
+          let y = pt.y;
+          let z = pt.z;
+          let alpha = 1;
+          let sizeScale = 1;
+          let extraGlow = 0;
+
+          if (pt.type === 'base') {
+            const ripple = smoothstep(pt.rNorm * 0.7, pt.rNorm * 0.7 + 0.3, baseProg);
+            if (ripple <= 0.01) continue;
+            alpha = ripple * (0.55 + 0.45 * Math.sin(time * 2.5 + pt.phase));
+          } else if (pt.type === 'trunk') {
+            if (pt.hNorm > trunkProg) continue;
+            alpha = smoothstep(pt.hNorm, pt.hNorm + 0.15, trunkProg);
+          } else if (pt.type === 'leaf') {
+            if (leafProg <= 0.001) continue;
+            const localAppear = clamp((leafProg - pt.hNorm * 0.82) / 0.18, 0, 1);
+            if (localAppear <= 0.01) continue;
+            // Spiral assembly animation from slightly below and wider
+            const inv = 1 - localAppear;
+            const spiralTwist = inv * 2.4;
+            const cosT = Math.cos(spiralTwist);
+            const sinT = Math.sin(spiralTwist);
+            const rx = x * cosT - z * sinT;
+            const rz = x * sinT + z * cosT;
+            x = rx * (1 + inv * 0.45);
+            z = rz * (1 + inv * 0.45);
+            y = y - inv * 38;
+            alpha = localAppear;
+          } else if (pt.type === 'ornament') {
+            if (ornProg <= 0.001) continue;
+            const localPop = clamp((ornProg * 2.2 - pt.popDelay) / 0.65, 0, 1);
+            if (localPop <= 0.01) continue;
+            sizeScale = easeOutBack(localPop);
+            alpha = localPop * (0.72 + 0.28 * Math.sin(time * 4.5 + pt.phase));
+            extraGlow = 0.45;
+          } else if (pt.type === 'tinsel') {
+            if (pt.hNorm > tinselProg) continue;
+            const tipBoost = 1 - clamp((tinselProg - pt.hNorm) * 6, 0, 1);
+            alpha = 0.65 + 0.35 * Math.sin(time * 5 - pt.hNorm * 14);
+            extraGlow = 0.2 + tipBoost * 0.6;
+          } else if (pt.type === 'star') {
+            if (cycleTime < 9.0) continue;
+            // Descend from high above the tree
+            const dropOffset = Math.pow(1 - starDescend, 2.2) * 260;
+            y += dropOffset;
+            alpha = smoothstep(0, 0.2, starDescend);
+            extraGlow = 0.65;
+          }
+
+          // Golden Light Pulse cascading down the tree after Star locks in
+          if (pulseProg >= 0 && pulseProg <= 1 && (pt.type === 'leaf' || pt.type === 'ornament' || pt.type === 'tinsel')) {
+            const waveY = 1 - pulseProg;
+            const dist = Math.abs(pt.hNorm - waveY);
+            if (dist < 0.14) {
+              const boost = 1 - dist / 0.14;
+              extraGlow += boost * 0.75;
+              sizeScale *= 1 + boost * 0.25;
+            }
+          }
+
+          // Phase 6: Stardust Vortex Dissolve
+          if (dissolveProg > 0.001) {
+            const d = dissolveProg * dissolveProg;
+            const swirl = d * 4.2;
+            const cosS = Math.cos(swirl);
+            const sinS = Math.sin(swirl);
+            const sx = x + pt.dissolveDir.x * d;
+            const sz = z + pt.dissolveDir.z * d;
+            x = sx * cosS - sz * sinS;
+            z = sx * sinS + sz * cosS;
+            y = y + pt.dissolveDir.y * d;
+            alpha *= 1 - smoothstep(0.35, 1.0, dissolveProg);
+          }
+
+          if (alpha <= 0.02) continue;
+
+          const proj = project3D(x, y, z, treeAngle);
+          if (!proj) continue;
+
+          renderList.push({
+            proj: proj,
+            pt: pt,
+            alpha: alpha,
+            sizeScale: sizeScale,
+            extraGlow: extraGlow,
+            isGift: false
+          });
+        }
+
+        // Collect Landed 3D Gifts on the Snowy Base
+        for (let i = 0; i < landedGifts.length; i++) {
+          const lg = landedGifts[i];
+          let x = lg.x;
+          let y = lg.y;
+          let z = lg.z;
+          let alpha = 1;
+
+          if (dissolveProg > 0.001) {
+            const d = dissolveProg * dissolveProg;
+            x += lg.dissolveDir.x * d;
+            y += lg.dissolveDir.y * d;
+            z += lg.dissolveDir.z * d;
+            alpha = 1 - smoothstep(0.3, 0.95, dissolveProg);
+          }
+          if (alpha <= 0.02) continue;
+
+          const proj = project3D(x, y, z, treeAngle);
+          if (!proj) continue;
+          renderList.push({
+            proj: proj,
+            lg: lg,
+            alpha: alpha,
+            isGift: true
+          });
+        }
+
+        // Depth sort back-to-front
+        renderList.sort((a, b) => b.proj.depth - a.proj.depth);
+
+        // Draw sorted 3D elements with additive neon glow
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (let i = 0; i < renderList.length; i++) {
+          const item = renderList[i];
+          const p = item.proj;
+
+          if (item.isGift) {
+            const s = 7.5 * p.scale;
+            ctx.globalAlpha = item.alpha;
+            drawGlow(item.lg.pal.glow, p.x, p.y, s * 2.4, 0.5 * item.alpha);
+            ctx.fillStyle = item.lg.pal.box;
+            ctx.fillRect(p.x - s, p.y - s * 0.85, s * 2, s * 1.7);
+            ctx.fillStyle = item.lg.pal.ribbon;
+            ctx.fillRect(p.x - s * 0.2, p.y - s * 0.85, s * 0.4, s * 1.7);
+            ctx.fillRect(p.x - s, p.y - s * 0.2, s * 2, s * 0.4);
+            continue;
+          }
+
+          const pt = item.pt;
+          // Subtle depth fog for 3D realism
+          const depthShade = clamp(1.18 - (p.depth - 320) / 420, 0.32, 1.0);
+          const finalAlpha = item.alpha * depthShade;
+          const fontSize = Math.max(7, Math.round(pt.size * p.scale * item.sizeScale));
+
+          if (item.extraGlow > 0.05) {
+            const glowName = pulseProg >= 0 && item.extraGlow > 0.65 ? 'gold' : pt.glow;
+            drawGlow(glowName, p.x, p.y, fontSize * 1.35, finalAlpha * item.extraGlow);
+          }
+
+          ctx.globalAlpha = finalAlpha;
+          ctx.fillStyle = pulseProg >= 0 && item.extraGlow > 0.7 ? '#fff5b8' : pt.color;
+          ctx.font = `bold ${fontSize}px monospace`;
+          ctx.fillText(pt.char, p.x, p.y);
+        }
+
+        // Star Comet Tail while descending (9.0s - 10.6s)
+        if (cycleTime >= 9.0 && cycleTime <= 10.7) {
+          const dropOffset = Math.pow(1 - starDescend, 2.2) * 260;
+          const starProj = project3D(0, TREE_TOP_Y + 18 + dropOffset, 0, treeAngle);
+          if (starProj) {
+            drawGlow('gold', starProj.x, starProj.y, 46 * starProj.scale, 0.75 * starDescend);
+            // Comet tail sparks above the descending star
+            for (let t = 1; t <= 8; t++) {
+              const tailY = starProj.y - t * 11 * (1 - starDescend * 0.6);
+              const tailX = starProj.x + Math.sin(time * 20 + t) * 3;
+              ctx.globalAlpha = (1 - t / 9) * (1 - starDescend * 0.7);
+              ctx.fillStyle = '#ffe899';
+              ctx.font = `${12 - t}px monospace`;
+              ctx.fillText(t % 2 === 0 ? '✦' : '·', tailX, tailY);
+            }
+          }
+        } else if (cycleTime > 10.7 && dissolveProg < 0.7) {
+          // Radiant Star Halo at apex
+          const starProj = project3D(0, TREE_TOP_Y + 18, 0, treeAngle);
+          if (starProj) {
+            const pulse = 0.75 + 0.25 * Math.sin(time * 4.2);
+            drawGlow('gold', starProj.x, starProj.y, 58 * starProj.scale * pulse, 0.55 * (1 - dissolveProg));
+          }
+        }
+
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 11. INTERACTIVE EVENTS (CAMERA TILT/DRAG + CLICK FIREWORK & GIFT)
+      // =========================================================================
+      function onPointerDown(e) {
+        isDragging = true;
+        dragMoved = false;
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+      }
+
+      function onPointerMove(e) {
+        if (isDragging) {
+          const dx = e.clientX - lastPointerX;
+          const dy = e.clientY - lastPointerY;
+          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragMoved = true;
+          targetYaw += dx * 0.006;
+          targetPitch = clamp(targetPitch + dy * 0.004, -0.35, 0.55);
+          lastPointerX = e.clientX;
+          lastPointerY = e.clientY;
+        } else {
+          // Subtle parallax camera tilt with mouse hover
+          const nx = (e.clientX / width - 0.5) * 2;
+          const ny = (e.clientY / height - 0.5) * 2;
+          targetYaw = nx * 0.28;
+          targetPitch = 0.14 + ny * 0.16;
+        }
+      }
+
+      function onPointerUp(e) {
+        if (!dragMoved) {
+          // Click triggers a golden-cyan firework burst + drops an extra parachute gift!
+          spawnFirework(e.clientX, e.clientY, 'goldCyan');
+          spawnParachuteGift(e.clientX, Math.min(e.clientY, height * 0.25));
+        }
+        isDragging = false;
+      }
+
+      window.addEventListener('pointerdown', onPointerDown);
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('resize', resize);
+
+      // =========================================================================
+      // 12. MAIN ANIMATION LOOP (SEAMLESS 26-SECOND CHOREOGRAPHY)
+      // =========================================================================
+      const CYCLE_DURATION = 26.0;
+      let lastTime = performance.now();
+      let elapsedTime = 0;
+      let prevCycleIndex = 0;
+      let nextAutoFirework = 12.0;
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+
+        const dt = Math.min((now - lastTime) * 0.001, 0.05);
+        lastTime = now;
+        elapsedTime += dt;
+
+        const cycleIndex = Math.floor(elapsedTime / CYCLE_DURATION);
+        const cycleTime = elapsedTime % CYCLE_DURATION;
+
+        // Clean reset on seamless loop restart
+        if (cycleIndex !== prevCycleIndex) {
+          prevCycleIndex = cycleIndex;
+          landedGifts.length = 0;
+          fallingGifts.length = 0;
+          planeGiftsDropped = 0;
+          nextAutoFirework = 12.0;
+        }
+
+        // Smooth camera interpolation
+        camYaw = lerp(camYaw, targetYaw, Math.min(1, dt * 5));
+        camPitch = lerp(camPitch, targetPitch, Math.min(1, dt * 5));
+
+        const treeAngle = elapsedTime * 0.55;
+
+        // Periodic background fireworks during Grand Finale (12s - 20.5s)
+        if (cycleTime >= nextAutoFirework && cycleTime <= 20.5) {
+          const fx = width * (0.15 + Math.random() * 0.7);
+          const fy = height * (0.14 + Math.random() * 0.34);
+          spawnFirework(fx, fy);
+          nextAutoFirework += 1.6 + Math.random() * 1.1;
+        }
+
+        // 1. Clear with pure midnight-space background
+        ctx.fillStyle = '#02030b';
+        ctx.fillRect(0, 0, width, height);
+
+        // 2. Aurora Borealis & Starry Sky + Crescent Moon
+        drawAurora(elapsedTime);
+        drawStarsAndMoon(elapsedTime);
+
+        // 3. Background Fireworks
+        updateAndDrawFireworks(dt);
+
+        // 4. Santa Sleigh & Gift-Dropping Airplane
+        updateAndDrawSanta(dt, elapsedTime, cycleTime);
+        updateAndDrawAirplane(dt, elapsedTime, cycleTime);
+
+        // 5. 3D Rotating ASCII Christmas Tree & Landed Gifts
+        drawTreeScene(elapsedTime, cycleTime, treeAngle);
+
+        // 6. Falling Parachute Gifts
+        updateAndDrawFallingGifts(dt, elapsedTime, treeAngle, cycleTime);
+
+        // 7. 3D Parallax Snowfall (Foreground)
+        updateAndDrawSnow(dt, elapsedTime);
+      }
+
+      // Initialize & Start
+      resize();
+      requestAnimationFrame(animate);
+    })();
+  </script>
+</body>
+</html>
